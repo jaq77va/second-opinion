@@ -98,7 +98,7 @@ Se nei frame non c'è un movimento coerente con "${exercise}", oppure se il sogg
 FASE 2 — FEEDBACK TECNICO (SOLO SE "isExerciseMatch": true):
 - Dai UN SINGOLO cue pratico e concreto per migliorare l'esecuzione.
 - Usa il "tu" diretto, tono chiaro e professionale.
-- Scrivi in UN PARAGRAFO UNICO (nessun elenco, nessun a capo).
+- Scrivi in UN PARAGRAFO danto evidenze chiare tramite elenchi puntati , ritorni a capo.
 - NON scrivere MAI gradi, numeri, percentuali, watt o metriche tecniche (niente °, %, W, °/s o cifre).
 
 Rispondi ESCLUSIVAMENTE con un oggetto JSON valido nel formato:
