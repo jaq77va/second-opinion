@@ -48,6 +48,8 @@ interface TimedTelemetryPoint {
 }
 
 const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
+const INITIAL_CANVAS_WIDTH = 300;
+const INITIAL_CANVAS_HEIGHT = 150;
 
 const REPLAY_SPEEDS: PlaybackSpeed[] = [1, 0.5, 0.25];
 
@@ -1439,6 +1441,8 @@ export function App() {
       if (canvasRef.current) {
         const ctx = canvasRef.current.getContext('2d');
         ctx?.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+        canvasRef.current.width = INITIAL_CANVAS_WIDTH;
+        canvasRef.current.height = INITIAL_CANVAS_HEIGHT;
       }
     },
     [cleanupActiveRuntimeResources, defaultFirstExerciseId]
@@ -3687,6 +3691,8 @@ export function App() {
             <div style={{ position: 'relative', width: '100%', background: '#000' }}>
               <canvas
                 ref={canvasRef}
+                width={INITIAL_CANVAS_WIDTH}
+                height={INITIAL_CANVAS_HEIGHT}
                 style={{
                   display: 'block',
                   width: '100%',
