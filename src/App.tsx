@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from './supabaseClient';
@@ -20,7 +20,7 @@ import {
   type ExerciseConfig,
   type AnalysisResult,
 } from './biomechanicsEngine';
-import { getGeminiCoachResult } from './geminiCoach';
+import { getGeminiFeedback } from './geminiCoach';
 import { logUserActivity } from './utils/activityLogger';
 
 type Exercise = ExerciseId;
@@ -590,231 +590,6 @@ function deduceMissingBodyLandmarks(
   return out;
 }
 
-/**
- * LIVELLO 1 (blindato): verifica sui campioni reali del video (senza deduceMissingBodyLandmarks)
- * che sia presente un soggetto umano reale con:
- * 1. spalle e anche ben rilevate con visibilità alta,
- * 2. proporzioni anatomiche e postura umana plausibili (evitando animali/quadrupedi/oggetti),
- * 3. movimento reale tra i campioni.
- */
-function evaluateStrictLevel1Relevance(
-  sampledPoses: Array<{ timeSec: number; rawPose: any[] | null }>
-): boolean {
-  const validPoses = sampledPoses
-    .map((item) => item.rawPose)
-    .filter((pose): pose is any[] => Array.isArray(pose) && pose.length >= 29);
-
-  if (validPoses.length < 3) {
-    return false;
-  }
-
-  const MIN_JOINT_VIS = 0.62;
-  const isDirectVisiblePoint = (lm: any) =>
-    lm &&
-    !lm.__inferred &&
-    isFinite(lm.x) &&
-    isFinite(lm.y) &&
-    lm.x >= 0.02 &&
-    lm.x <= 0.98 &&
-    lm.y >= 0.02 &&
-    lm.y <= 0.98 &&
-    (lm.visibility ?? 0) >= MIN_JOINT_VIS;
-
-  let anatomicallyPlausibleFrames = 0;
-  const anchorCenters: Array<{ x: number; y: number }> = [];
-  const activeJointDynamics: number[] = [];
-
-  for (const pose of validPoses) {
-    const hasLeftShoulder = isDirectVisiblePoint(pose[11]);
-    const hasRightShoulder = isDirectVisiblePoint(pose[12]);
-    const hasLeftHip = isDirectVisiblePoint(pose[23]);
-    const hasRightHip = isDirectVisiblePoint(pose[24]);
-
-    const hasBothShouldersOrBothHips =
-      (hasLeftShoulder && hasRightShoulder) || (hasLeftHip && hasRightHip);
-    const hasShoulderAndHip =
-      (hasLeftShoulder || hasRightShoulder) && (hasLeftHip || hasRightHip);
-
-    if (!hasBothShouldersOrBothHips || !hasShoulderAndHip) continue;
-
-    const visibleLimbJoints = [13, 14, 25, 26].filter((idx) => isDirectVisiblePoint(pose[idx]));
-    if (visibleLimbJoints.length < 2) continue;
-
-    const bodyPoints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
-      .map((idx) => pose[idx])
-      .filter(isDirectVisiblePoint);
-
-    if (bodyPoints.length < 6) continue;
-
-    let minX = 1;
-    let maxX = 0;
-    let minY = 1;
-    let maxY = 0;
-    for (const pt of bodyPoints) {
-      if (pt.x < minX) minX = pt.x;
-      if (pt.x > maxX) maxX = pt.x;
-      if (pt.y < minY) minY = pt.y;
-      if (pt.y > maxY) maxY = pt.y;
-    }
-
-    const spanX = maxX - minX;
-    const spanY = maxY - minY;
-    if (spanX < 0.05 || spanY < 0.14) continue;
-    if (spanX > 0.94 && spanY > 0.94) continue;
-
-    const shX =
-      hasLeftShoulder && hasRightShoulder
-        ? (pose[11].x + pose[12].x) * 0.5
-        : hasLeftShoulder
-        ? pose[11].x
-        : pose[12].x;
-    const shY =
-      hasLeftShoulder && hasRightShoulder
-        ? (pose[11].y + pose[12].y) * 0.5
-        : hasLeftShoulder
-        ? pose[11].y
-        : pose[12].y;
-
-    const hipX =
-      hasLeftHip && hasRightHip
-        ? (pose[23].x + pose[24].x) * 0.5
-        : hasLeftHip
-        ? pose[23].x
-        : pose[24].x;
-    const hipY =
-      hasLeftHip && hasRightHip
-        ? (pose[23].y + pose[24].y) * 0.5
-        : hasLeftHip
-        ? pose[23].y
-        : pose[24].y;
-
-    const torsoDy = Math.abs(hipY - shY);
-    const torsoDx = Math.abs(hipX - shX);
-    if (torsoDy < 0.06 || Math.hypot(torsoDx, torsoDy) < 0.08) continue;
-
-    if (hasLeftHip && hasRightHip) {
-      const hipWidth = Math.max(0.03, Math.abs(pose[23].x - pose[24].x));
-      if (torsoDy < hipWidth * 0.65) continue;
-    }
-
-    if (isDirectVisiblePoint(pose[0])) {
-      if (pose[0].y > shY + torsoDy * 0.55) continue;
-    }
-
-    anatomicallyPlausibleFrames++;
-
-    const centerX = (minX + maxX) * 0.5;
-    const centerY = (minY + maxY) * 0.5;
-    anchorCenters.push({ x: centerX, y: centerY });
-
-    let mobilitySum = 0;
-    let mobilityCount = 0;
-    for (const idx of [13, 14, 15, 16, 25, 26, 27, 28]) {
-      if (isDirectVisiblePoint(pose[idx])) {
-        mobilitySum += pose[idx].x + pose[idx].y;
-        mobilityCount++;
-      }
-    }
-    if (mobilityCount > 0) {
-      activeJointDynamics.push(mobilitySum / mobilityCount);
-    }
-  }
-
-  if (anatomicallyPlausibleFrames < Math.max(3, Math.ceil(validPoses.length * 0.75))) {
-    return false;
-  }
-
-  let maxCenterDisplacement = 0;
-  for (let i = 1; i < anchorCenters.length; i++) {
-    const d = Math.hypot(
-      anchorCenters[i].x - anchorCenters[i - 1].x,
-      anchorCenters[i].y - anchorCenters[i - 1].y
-    );
-    if (d > maxCenterDisplacement) maxCenterDisplacement = d;
-  }
-
-  let maxLimbVariation = 0;
-  if (activeJointDynamics.length >= 2) {
-    const minVal = Math.min(...activeJointDynamics);
-    const maxVal = Math.max(...activeJointDynamics);
-    maxLimbVariation = maxVal - minVal;
-  }
-
-  const hasMeaningfulMotion =
-    maxCenterDisplacement >= 0.025 || maxLimbVariation >= 0.035;
-
-  return hasMeaningfulMotion;
-}
-
-function captureLightweightKeyFrames(
-  video: HTMLVideoElement,
-  durationSec: number,
-  maxWidth = 480,
-  jpegQuality = 0.65
-): Promise<string[]> {
-  return new Promise((resolve) => {
-    const safeDuration = isFinite(durationSec) && durationSec > 0.2 ? durationSec : 1;
-    const ratios = [0.12, 0.30, 0.50, 0.70, 0.88];
-    const targetTimes = ratios.map((r) =>
-      Math.max(0.05, Math.min(Math.max(0.05, safeDuration - 0.05), safeDuration * r))
-    );
-
-    const origW = video.videoWidth || 480;
-    const origH = video.videoHeight || 360;
-    const scale = Math.min(1, maxWidth / origW);
-    const outW = Math.max(160, Math.round(origW * scale));
-    const outH = Math.max(120, Math.round(origH * scale));
-
-    const offCanvas = document.createElement('canvas');
-    offCanvas.width = outW;
-    offCanvas.height = outH;
-    const offCtx = offCanvas.getContext('2d');
-    if (!offCtx) {
-      resolve([]);
-      return;
-    }
-
-    const frames: string[] = [];
-    let idx = 0;
-
-    const captureCurrent = () => {
-      try {
-        offCtx.drawImage(video, 0, 0, outW, outH);
-        const dataUrl = offCanvas.toDataURL('image/jpeg', jpegQuality);
-        if (dataUrl && dataUrl.startsWith('data:image/jpeg;base64,')) {
-          frames.push(dataUrl);
-        }
-      } catch {
-        // Ignora eventuale frame non catturabile
-      }
-      idx++;
-      if (idx < targetTimes.length) {
-        seekNext();
-      } else {
-        resolve(frames);
-      }
-    };
-
-    const onSeeked = () => {
-      video.removeEventListener('seeked', onSeeked);
-      captureCurrent();
-    };
-
-    const seekNext = () => {
-      try {
-        video.addEventListener('seeked', onSeeked, { once: true });
-        video.currentTime = targetTimes[idx];
-      } catch {
-        video.removeEventListener('seeked', onSeeked);
-        captureCurrent();
-      }
-    };
-
-    video.pause();
-    seekNext();
-  });
-}
-
 function interpolateTimedFrames(frames: TimedLandmarkFrame[], targetTimeSec: number): any[] | null {
   if (!frames.length) return null;
   if (frames.length === 1 || targetTimeSec <= frames[0].timeSec) {
@@ -1350,7 +1125,6 @@ export function App() {
   const [selectedExercise, setSelectedExercise] = useState<Exercise>(defaultFirstExerciseId);
   const [weightKg, setWeightKg] = useState<number>(20);
   const [statusCode, setStatusCode] = useState<'idle' | 'processing' | 'success' | 'error'>('idle');
-  const [videoStatusOverrideLabel, setVideoStatusOverrideLabel] = useState<string | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [progressPercent, setProgressPercent] = useState<number>(0);
   const [liveAngleDeg, setLiveAngleDeg] = useState<number | null>(null);
@@ -1387,7 +1161,6 @@ export function App() {
   const landmarksBufferRef = useRef<any[][]>([]);
   const timedLandmarksRef = useRef<TimedLandmarkFrame[]>([]);
   const timedTelemetryRef = useRef<TimedTelemetryPoint[]>([]);
-  const keyFramesRef = useRef<string[]>([]);
   const stickOnlyModeRef = useRef<boolean>(false);
   const showAnglesOverlayRef = useRef<boolean>(true);
   const selectedExerciseRef = useRef<Exercise>(defaultFirstExerciseId);
@@ -1509,7 +1282,6 @@ export function App() {
         setWeightKg(20);
       }
       setStatusCode('idle');
-      setVideoStatusOverrideLabel(null);
       setIsProcessing(false);
       setProgressPercent(0);
       setLiveAngleDeg(null);
@@ -1537,7 +1309,6 @@ export function App() {
       landmarksBufferRef.current = [];
       timedLandmarksRef.current = [];
       timedTelemetryRef.current = [];
-      keyFramesRef.current = [];
       lastGeomResultRef.current = null;
       telemetrySamplesRef.current = {
         angles: [],
@@ -2163,8 +1934,7 @@ export function App() {
       avgPowerW: number;
       maxAsymmetryDeg: number | null;
       torsoOscillationDeg: number | null;
-    },
-    framesForCheck?: string[]
+    }
   ) => {
     if (sessionIdAtStart !== undefined && analysisSessionIdRef.current !== sessionIdAtStart) {
       return;
@@ -2174,34 +1944,26 @@ export function App() {
     setAiFeedback('');
 
     const exerciseLabel = getExerciseConfig(exerciseForCoach).label;
-    const framesToSend = framesForCheck ?? keyFramesRef.current;
 
-    getGeminiCoachResult(
+    getGeminiFeedback(
       exerciseLabel,
       geomResult.minAngle,
       geomResult.maxAngle,
       geomResult.trendSummary,
-      telemetryPayload,
-      framesToSend
+      telemetryPayload
     )
-      .then(async (coachRes) => {
+      .then(async (feedback) => {
         if (sessionIdAtStart !== undefined && analysisSessionIdRef.current !== sessionIdAtStart) {
           return;
         }
-        const finalMessage = coachRes.isExerciseMatch
-          ? coachRes.feedback
-          : coachRes.mismatchReason ||
-            coachRes.feedback ||
-            "Sembra che il video non sia coerente con l'esercizio selezionato.";
-
-        setAiFeedback(finalMessage);
+        setAiFeedback(feedback);
         setAiStatusCode('success');
         setAiStatusMessage('Risposta generata con successo');
 
         await logUserActivity({
           eventType: 'exercise_analysis',
           exerciseAnalyzed: exerciseForCoach,
-          aiResponse: finalMessage,
+          aiResponse: feedback,
         });
       })
       .catch((err) => {
@@ -2297,12 +2059,6 @@ export function App() {
       let hasFinished = false;
       let metadataTimeoutId: number | null = null;
 
-      let isLevel1Screening = true;
-      let level1SampleIdx = 0;
-      const LEVEL1_TOTAL_SAMPLES = 6;
-      const level1Samples: Array<{ timeSec: number; rawPose: any[] | null }> = [];
-      let level1DurationSec = 1;
-
       const angleHistory: number[] = [];
       const powerHistory: number[] = [];
       const speedHistory: number[] = [];
@@ -2316,7 +2072,7 @@ export function App() {
 
       const effectiveMass = sessionExerciseConfig.isDumbbell ? sessionWeightKg * 2 : sessionWeightKg;
 
-      const rejectAsIrrelevantVideo = () => {
+      const finalizeAnalysis = () => {
         if (hasFinished || analysisSessionIdRef.current !== currentSessionId) return;
         hasFinished = true;
         if (metadataTimeoutId !== null) {
@@ -2327,25 +2083,161 @@ export function App() {
           cancelAnimationFrame(rafId);
           rafId = null;
         }
+
         video.pause();
-        cleanupActiveRuntimeResources();
+        video.muted = true;
+        video.playbackRate = 1;
+        video.currentTime = 0;
+
+        setIsReplayPlaying(false);
+        setReplayCurrentTime(0);
+        if (video.duration && isFinite(video.duration)) {
+          setReplayDuration(video.duration);
+        }
+
+        const startTelemetry = interpolateTimedTelemetry(timedTelemetryRef.current, 0);
+        if (startTelemetry) {
+          setLiveAngleDeg(startTelemetry.angleDeg);
+          setRomQuality(startTelemetry.romQuality);
+          setPowerScore(startTelemetry.powerScore);
+          setAngularSpeedDegSec(startTelemetry.angularSpeedDegSec);
+          setLeftAngleDeg(startTelemetry.leftAngleDeg);
+          setRightAngleDeg(startTelemetry.rightAngleDeg);
+          setSymmetryDiffDeg(startTelemetry.symmetryDiffDeg);
+          setTorsoTiltDeg(startTelemetry.torsoTiltDeg);
+        } else {
+          setPowerScore(0);
+          setAngularSpeedDegSec(0);
+        }
+
+        if (ctx) {
+          const w = canvas.width || targetWidth;
+          const h = canvas.height || targetHeight;
+          const startLandmarks = interpolateTimedFrames(timedLandmarksRef.current, 0);
+          if (stickOnlyModeRef.current) {
+            if (startLandmarks) {
+              drawStickmanOverlay(
+                ctx,
+                sessionExerciseId,
+                startLandmarks,
+                w,
+                h,
+                true,
+                showAnglesOverlayRef.current
+              );
+            } else {
+              ctx.fillStyle = '#000000';
+              ctx.fillRect(0, 0, w, h);
+            }
+          } else if (video.readyState >= 2) {
+            ctx.drawImage(video, 0, 0, w, h);
+            if (startLandmarks) {
+              drawStickmanOverlay(
+                ctx,
+                sessionExerciseId,
+                startLandmarks,
+                w,
+                h,
+                false,
+                showAnglesOverlayRef.current
+              );
+            }
+          }
+        }
+
         setIsProcessing(false);
-        setProgressPercent(0);
-        setVideoStatusOverrideLabel('Video non pertinente');
-        setStatusCode('error');
-        setAiStatusCode('idle');
-        setAiStatusMessage('In attesa di dati geometrici...');
+        setProgressPercent(100);
+        setStatusCode('success');
+
+        const geomResult = analyzeExerciseGeometry(sessionExerciseId, landmarksBufferRef.current);
+        setAnalysisResult(geomResult);
+        lastGeomResultRef.current = { exercise: sessionExerciseId, result: geomResult };
+
+        const samples = telemetrySamplesRef.current;
+        const avgOf = (arr: number[]) =>
+          arr.length ? Math.round(arr.reduce((s, v) => s + v, 0) / arr.length) : null;
+        const maxOf = (arr: number[]) => (arr.length ? Math.max(...arr) : null);
+        const minOf = (arr: number[]) => (arr.length ? Math.min(...arr) : null);
+
+        const minAng = samples.angles.length ? minOf(samples.angles)! : (geomResult?.minAngle ?? null);
+        const maxAng = samples.angles.length ? maxOf(samples.angles)! : (geomResult?.maxAngle ?? null);
+        const spanDeg = minAng !== null && maxAng !== null ? Math.abs(maxAng - minAng) : null;
+
+        const minTorso = minOf(samples.torsos);
+        const maxTorso = maxOf(samples.torsos);
+        const torsoOsc =
+          minTorso !== null && maxTorso !== null ? Math.abs(maxTorso - minTorso) : null;
+
+        const peakRom = maxOf(samples.roms) ?? 0;
+        const avgRom = avgOf(samples.roms) ?? 0;
+        const peakPow = Math.max(sessionPeakPower, maxOf(samples.powers) ?? 0);
+        const avgPow = avgOf(samples.powers) ?? 0;
+        const maxAsym = maxOf(samples.asymmetries);
+
+        setPeakPowerScore(peakPow);
+        setBiomechSummary({
+          minAngle: minAng,
+          maxAngle: maxAng,
+          romSpanDeg: spanDeg,
+          peakRomPercent: peakRom,
+          avgRomPercent: avgRom,
+          peakPowerW: peakPow,
+          avgPowerW: avgPow,
+          peakAngularSpeedDegSec: maxOf(samples.speeds) ?? 0,
+          avgAngularSpeedDegSec: avgOf(samples.speeds) ?? 0,
+          maxAsymmetryDeg: maxAsym,
+          avgAsymmetryDeg: avgOf(samples.asymmetries),
+          minTorsoDeg: minTorso,
+          maxTorsoDeg: maxTorso,
+          torsoOscillationDeg: torsoOsc,
+          sampleCount: samples.angles.length,
+        });
+
+        triggerAiCoach(geomResult, sessionExerciseId, currentSessionId, {
+          weightKg: sessionWeightKg,
+          isDumbbell: sessionExerciseConfig.isDumbbell,
+          peakRomPercent: peakRom,
+          avgRomPercent: avgRom,
+          peakPowerW: peakPow,
+          avgPowerW: avgPow,
+          maxAsymmetryDeg: maxAsym,
+          torsoOscillationDeg: torsoOsc,
+        });
+
+        if (activeLandmarkerRef.current === landmarker) {
+          activeLandmarkerRef.current = null;
+          closeLandmarkerSafely(landmarker);
+        }
       };
 
-      const startLevel2FullAnalysis = () => {
-        if (analysisSessionIdRef.current !== currentSessionId || hasFinished) return;
-        video.pause();
-        video.currentTime = 0;
-        setProgressPercent(5);
+      const startProcessingWhenReady = () => {
+        if (analysisSessionIdRef.current !== currentSessionId || hasFinished) {
+          return;
+        }
+        if (hasStarted) return;
+
+        const originalWidth = video.videoWidth || 0;
+        const originalHeight = video.videoHeight || 0;
+
+        if (originalWidth === 0 || originalHeight === 0) {
+          metadataTimeoutId = window.setTimeout(startProcessingWhenReady, 100);
+          return;
+        }
+
+        hasStarted = true;
+
+        const scale = MAX_WIDTH / originalWidth;
+        targetWidth = MAX_WIDTH;
+        targetHeight = Math.round(originalHeight * scale);
+
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+
+        setStatusCode('processing');
 
         video.addEventListener('ended', finalizeAnalysis, { once: true });
 
-        void video.play().then(() => {
+        video.play().then(() => {
           const processFrame = () => {
             if (analysisSessionIdRef.current !== currentSessionId || hasFinished) {
               return;
@@ -2551,228 +2443,16 @@ export function App() {
           };
 
           rafId = requestAnimationFrame(processFrame);
+        }).catch(() => {
+          if (metadataTimeoutId !== null) {
+            window.clearTimeout(metadataTimeoutId);
+            metadataTimeoutId = null;
+          }
+          if (analysisSessionIdRef.current !== currentSessionId) return;
+          cleanupActiveRuntimeResources();
+          setIsProcessing(false);
+          setStatusCode('error');
         });
-      };
-
-      const runLevel1SampleStep = () => {
-        if (analysisSessionIdRef.current !== currentSessionId || hasFinished) return;
-        if (level1SampleIdx >= LEVEL1_TOTAL_SAMPLES) {
-          isLevel1Screening = false;
-          const passedLevel1 = evaluateStrictLevel1Relevance(level1Samples);
-          if (!passedLevel1) {
-            rejectAsIrrelevantVideo();
-            return;
-          }
-          startLevel2FullAnalysis();
-          return;
-        }
-
-        const ratio =
-          LEVEL1_TOTAL_SAMPLES > 1 ? level1SampleIdx / (LEVEL1_TOTAL_SAMPLES - 1) : 0;
-        const targetT = Math.max(
-          0.02,
-          Math.min(Math.max(0.02, level1DurationSec - 0.05), level1DurationSec * ratio)
-        );
-
-        const onSampleSeeked = () => {
-          video.removeEventListener('seeked', onSampleSeeked);
-          if (analysisSessionIdRef.current !== currentSessionId || hasFinished) return;
-          try {
-            if (ctx) {
-              ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
-            }
-            const res = landmarker.detectForVideo(video, performance.now());
-            const rawPose = res.landmarks && res.landmarks.length > 0 ? res.landmarks[0] : null;
-            level1Samples.push({ timeSec: video.currentTime || targetT, rawPose });
-          } catch {
-            level1Samples.push({ timeSec: targetT, rawPose: null });
-          }
-          level1SampleIdx++;
-          runLevel1SampleStep();
-        };
-
-        video.addEventListener('seeked', onSampleSeeked, { once: true });
-        video.currentTime = targetT;
-      };
-
-      const finalizeAnalysis = async () => {
-        if (hasFinished || analysisSessionIdRef.current !== currentSessionId) return;
-        hasFinished = true;
-        if (metadataTimeoutId !== null) {
-          window.clearTimeout(metadataTimeoutId);
-          metadataTimeoutId = null;
-        }
-        if (rafId !== null) {
-          cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-
-        const totalDur = video.duration && isFinite(video.duration) && video.duration > 0 ? video.duration : 1;
-        const capturedFrames = await captureLightweightKeyFrames(video, totalDur, MAX_WIDTH, 0.65);
-        if (analysisSessionIdRef.current !== currentSessionId) return;
-        keyFramesRef.current = capturedFrames;
-
-        video.pause();
-        video.muted = true;
-        video.playbackRate = 1;
-        video.currentTime = 0;
-
-        setIsReplayPlaying(false);
-        setReplayCurrentTime(0);
-        setReplayDuration(totalDur);
-
-        const startTelemetry = interpolateTimedTelemetry(timedTelemetryRef.current, 0);
-        if (startTelemetry) {
-          setLiveAngleDeg(startTelemetry.angleDeg);
-          setRomQuality(startTelemetry.romQuality);
-          setPowerScore(startTelemetry.powerScore);
-          setAngularSpeedDegSec(startTelemetry.angularSpeedDegSec);
-          setLeftAngleDeg(startTelemetry.leftAngleDeg);
-          setRightAngleDeg(startTelemetry.rightAngleDeg);
-          setSymmetryDiffDeg(startTelemetry.symmetryDiffDeg);
-          setTorsoTiltDeg(startTelemetry.torsoTiltDeg);
-        } else {
-          setPowerScore(0);
-          setAngularSpeedDegSec(0);
-        }
-
-        if (ctx) {
-          const w = canvas.width || targetWidth;
-          const h = canvas.height || targetHeight;
-          const startLandmarks = interpolateTimedFrames(timedLandmarksRef.current, 0);
-          if (stickOnlyModeRef.current) {
-            if (startLandmarks) {
-              drawStickmanOverlay(
-                ctx,
-                sessionExerciseId,
-                startLandmarks,
-                w,
-                h,
-                true,
-                showAnglesOverlayRef.current
-              );
-            } else {
-              ctx.fillStyle = '#000000';
-              ctx.fillRect(0, 0, w, h);
-            }
-          } else if (video.readyState >= 2) {
-            ctx.drawImage(video, 0, 0, w, h);
-            if (startLandmarks) {
-              drawStickmanOverlay(
-                ctx,
-                sessionExerciseId,
-                startLandmarks,
-                w,
-                h,
-                false,
-                showAnglesOverlayRef.current
-              );
-            }
-          }
-        }
-
-        setIsProcessing(false);
-        setProgressPercent(100);
-        setVideoStatusOverrideLabel(null);
-        setStatusCode('success');
-
-        const geomResult = analyzeExerciseGeometry(sessionExerciseId, landmarksBufferRef.current);
-        setAnalysisResult(geomResult);
-        lastGeomResultRef.current = { exercise: sessionExerciseId, result: geomResult };
-
-        const samples = telemetrySamplesRef.current;
-        const avgOf = (arr: number[]) =>
-          arr.length ? Math.round(arr.reduce((s, v) => s + v, 0) / arr.length) : null;
-        const maxOf = (arr: number[]) => (arr.length ? Math.max(...arr) : null);
-        const minOf = (arr: number[]) => (arr.length ? Math.min(...arr) : null);
-
-        const minAng = samples.angles.length ? minOf(samples.angles)! : (geomResult?.minAngle ?? null);
-        const maxAng = samples.angles.length ? maxOf(samples.angles)! : (geomResult?.maxAngle ?? null);
-        const spanDeg = minAng !== null && maxAng !== null ? Math.abs(maxAng - minAng) : null;
-
-        const minTorso = minOf(samples.torsos);
-        const maxTorso = maxOf(samples.torsos);
-        const torsoOsc =
-          minTorso !== null && maxTorso !== null ? Math.abs(maxTorso - minTorso) : null;
-
-        const peakRom = maxOf(samples.roms) ?? 0;
-        const avgRom = avgOf(samples.roms) ?? 0;
-        const peakPow = Math.max(sessionPeakPower, maxOf(samples.powers) ?? 0);
-        const avgPow = avgOf(samples.powers) ?? 0;
-        const maxAsym = maxOf(samples.asymmetries);
-
-        setPeakPowerScore(peakPow);
-        setBiomechSummary({
-          minAngle: minAng,
-          maxAngle: maxAng,
-          romSpanDeg: spanDeg,
-          peakRomPercent: peakRom,
-          avgRomPercent: avgRom,
-          peakPowerW: peakPow,
-          avgPowerW: avgPow,
-          peakAngularSpeedDegSec: maxOf(samples.speeds) ?? 0,
-          avgAngularSpeedDegSec: avgOf(samples.speeds) ?? 0,
-          maxAsymmetryDeg: maxAsym,
-          avgAsymmetryDeg: avgOf(samples.asymmetries),
-          minTorsoDeg: minTorso,
-          maxTorsoDeg: maxTorso,
-          torsoOscillationDeg: torsoOsc,
-          sampleCount: samples.angles.length,
-        });
-
-        triggerAiCoach(
-          geomResult,
-          sessionExerciseId,
-          currentSessionId,
-          {
-            weightKg: sessionWeightKg,
-            isDumbbell: sessionExerciseConfig.isDumbbell,
-            peakRomPercent: peakRom,
-            avgRomPercent: avgRom,
-            peakPowerW: peakPow,
-            avgPowerW: avgPow,
-            maxAsymmetryDeg: maxAsym,
-            torsoOscillationDeg: torsoOsc,
-          },
-          capturedFrames
-        );
-
-        if (activeLandmarkerRef.current === landmarker) {
-          activeLandmarkerRef.current = null;
-          closeLandmarkerSafely(landmarker);
-        }
-      };
-
-      const startProcessingWhenReady = () => {
-        if (analysisSessionIdRef.current !== currentSessionId || hasFinished) {
-          return;
-        }
-        if (hasStarted) return;
-
-        const originalWidth = video.videoWidth || 0;
-        const originalHeight = video.videoHeight || 0;
-
-        if (originalWidth === 0 || originalHeight === 0) {
-          metadataTimeoutId = window.setTimeout(startProcessingWhenReady, 100);
-          return;
-        }
-
-        hasStarted = true;
-
-        const scale = MAX_WIDTH / originalWidth;
-        targetWidth = MAX_WIDTH;
-        targetHeight = Math.round(originalHeight * scale);
-
-        canvas.width = targetWidth;
-        canvas.height = targetHeight;
-
-        level1DurationSec =
-          video.duration && isFinite(video.duration) && video.duration > 0 ? video.duration : 2;
-
-        setStatusCode('processing');
-        if (isLevel1Screening) {
-          runLevel1SampleStep();
-        }
       };
 
       video.onloadedmetadata = startProcessingWhenReady;
@@ -2906,7 +2586,6 @@ export function App() {
     code: 'idle' | 'processing' | 'success' | 'error',
     processingFlag: boolean
   ) => {
-    if (videoStatusOverrideLabel) return videoStatusOverrideLabel;
     if (processingFlag || code === 'processing') return 'Analisi in corso...';
     if (code === 'success') return 'Analisi completata';
     if (code === 'error') return 'Errore analisi';
@@ -4404,8 +4083,7 @@ export function App() {
                           avgPowerW: biomechSummary?.avgPowerW ?? 0,
                           maxAsymmetryDeg: biomechSummary?.maxAsymmetryDeg ?? null,
                           torsoOscillationDeg: biomechSummary?.torsoOscillationDeg ?? null,
-                        },
-                        keyFramesRef.current
+                        }
                       );
                     }
                   }}
@@ -4567,31 +4245,28 @@ export function App() {
             <TesterFeedbackPanel
               key={`${analysisSessionIdRef.current}-${aiStatusCode}`}
               userId={user.id}
-              disabled={!analysisResult || aiStatusCode !== 'success' || !aiFeedback.trim()}
-              isProcessing={isProcessing}
               defaultVideoFile={lastUploadedFile}
               attachVideoByDefault={Boolean(lastUploadedFile)}
               initialExpanded={false}
+              disabled={
+                isProcessing ||
+                statusCode !== 'success' ||
+                !analysisResult ||
+                aiStatusCode !== 'success' ||
+                !aiFeedback.trim()
+              }
               sessionContext={{
                 exerciseId: selectedExercise,
                 exerciseLabel: selectedExerciseObj.label,
                 weightKg,
-                romQuality: biomechSummary?.peakRomPercent ?? romQuality,
-                avgRomPercent: biomechSummary?.avgRomPercent,
-                powerScore: biomechSummary?.peakPowerW ?? powerScore,
-                avgPowerW: biomechSummary?.avgPowerW,
-                angularSpeedDegSec: biomechSummary?.peakAngularSpeedDegSec ?? angularSpeedDegSec,
-                avgAngularSpeedDegSec: biomechSummary?.avgAngularSpeedDegSec,
-                symmetryDiffDeg: biomechSummary?.maxAsymmetryDeg ?? symmetryDiffDeg,
-                avgAsymmetryDeg: biomechSummary?.avgAsymmetryDeg,
-                torsoTiltDeg,
-                minTorsoDeg: biomechSummary?.minTorsoDeg,
-                maxTorsoDeg: biomechSummary?.maxTorsoDeg,
-                torsoOscillationDeg: biomechSummary?.torsoOscillationDeg,
                 liveAngleDeg,
-                minAngle: biomechSummary?.minAngle ?? analysisResult?.minAngle,
-                maxAngle: biomechSummary?.maxAngle ?? analysisResult?.maxAngle,
-                romSpanDeg: biomechSummary?.romSpanDeg,
+                angularSpeedDegSec,
+                symmetryDiffDeg,
+                torsoTiltDeg,
+                romQuality,
+                powerScore,
+                minAngle: analysisResult?.minAngle,
+                maxAngle: analysisResult?.maxAngle,
                 trendSummary: analysisResult?.trendSummary,
               }}
             />

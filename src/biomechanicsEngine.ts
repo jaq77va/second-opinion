@@ -688,6 +688,7 @@ export function getTripletAngleSafe(
   if (hasVisibleJoints(landmarks, triplet, minVis, rejectInferred)) {
     return computeAngle(landmarks[triplet[0]], landmarks[triplet[1]], landmarks[triplet[2]]);
   }
+  // Fallback su tallone/piede per caviglia (31/32 -> 29/30)
   if (triplet[2] === 31 || triplet[2] === 32) {
     const altIdx = triplet[2] === 31 ? 29 : 30;
     const altTriplet: [number, number, number] = [triplet[0], triplet[1], altIdx];
