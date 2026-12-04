@@ -1,13 +1,19 @@
 import express from 'express';
 import cors from 'cors';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 if (process.env.NODE_ENV !== 'production') {
   const { default: dotenv } = await import('dotenv');
   dotenv.config();
 }
 
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
 const app = express();
 const PORT = process.env.PORT || 3001;
+const distPath = path.join(__dirname, 'dist');
 
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
@@ -180,6 +186,16 @@ Rispondi ESCLUSIVAMENTE con un oggetto JSON valido nel formato:
     console.error('Errore /api/coach:', error);
     return res.status(500).json({ error: 'Errore interno del server durante la generazione del feedback.' });
   }
+});
+
+// Serve i file statici del frontend compilato da Vite (`dist`) e il fallback SPA
+app.use(express.static(distPath));
+
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api/')) {
+    return res.status(404).json({ error: 'Endpoint API non trovato.' });
+  }
+  return res.sendFile(path.join(distPath, 'index.html'));
 });
 
 app.listen(PORT, () => {
