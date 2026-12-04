@@ -2755,7 +2755,7 @@ export function App() {
     if (code === 'success') return 'Analisi completata';
     if (code === 'error') {
       return planError === NO_HUMAN_ERROR_MESSAGE
-        ? 'nessun soggetto presente nel video'
+        ? 'Nessuna persona rilevata nel video'
         : 'Errore analisi';
     }
     return 'In attesa video';
