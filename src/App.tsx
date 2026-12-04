@@ -591,11 +591,11 @@ function deduceMissingBodyLandmarks(
 }
 
 /**
- * LIVELLO 1 (rigoroso): verifica su campioni reali del video (senza deduceMissingBodyLandmarks)
- * se è presente un soggetto umano reale con:
- * 1. landmark anatomici chiave (spalle, anche, ginocchia/gomiti) con visibility sopra soglia,
- * 2. estensione spaziale realistica del corpo,
- * 3. spostamento/dinamica reale tra i campioni (bloccando scene statiche, piante, animali o oggetti).
+ * LIVELLO 1 (blindato): verifica sui campioni reali del video (senza deduceMissingBodyLandmarks)
+ * che sia presente un soggetto umano reale con:
+ * 1. spalle e anche ben rilevate con visibilità alta,
+ * 2. proporzioni anatomiche e postura umana plausibili (evitando animali/quadrupedi/oggetti),
+ * 3. movimento reale tra i campioni.
  */
 function evaluateStrictLevel1Relevance(
   sampledPoses: Array<{ timeSec: number; rawPose: any[] | null }>
@@ -604,20 +604,20 @@ function evaluateStrictLevel1Relevance(
     .map((item) => item.rawPose)
     .filter((pose): pose is any[] => Array.isArray(pose) && pose.length >= 29);
 
-  if (validPoses.length < 2) {
+  if (validPoses.length < 3) {
     return false;
   }
 
-  const MIN_JOINT_VIS = 0.55;
+  const MIN_JOINT_VIS = 0.62;
   const isDirectVisiblePoint = (lm: any) =>
     lm &&
     !lm.__inferred &&
     isFinite(lm.x) &&
     isFinite(lm.y) &&
-    lm.x >= 0.01 &&
-    lm.x <= 0.99 &&
-    lm.y >= 0.01 &&
-    lm.y <= 0.99 &&
+    lm.x >= 0.02 &&
+    lm.x <= 0.98 &&
+    lm.y >= 0.02 &&
+    lm.y <= 0.98 &&
     (lm.visibility ?? 0) >= MIN_JOINT_VIS;
 
   let anatomicallyPlausibleFrames = 0;
@@ -630,25 +630,21 @@ function evaluateStrictLevel1Relevance(
     const hasLeftHip = isDirectVisiblePoint(pose[23]);
     const hasRightHip = isDirectVisiblePoint(pose[24]);
 
-    const hasShoulderAnchor = hasLeftShoulder || hasRightShoulder;
-    const hasHipAnchor = hasLeftHip || hasRightHip;
-    const hasCoreStructure =
-      (hasLeftShoulder && hasRightShoulder) ||
-      (hasLeftHip && hasRightHip) ||
-      (hasLeftShoulder && hasLeftHip) ||
-      (hasRightShoulder && hasRightHip) ||
-      (hasShoulderAnchor && hasHipAnchor);
+    const hasBothShouldersOrBothHips =
+      (hasLeftShoulder && hasRightShoulder) || (hasLeftHip && hasRightHip);
+    const hasShoulderAndHip =
+      (hasLeftShoulder || hasRightShoulder) && (hasLeftHip || hasRightHip);
 
-    if (!hasCoreStructure) continue;
+    if (!hasBothShouldersOrBothHips || !hasShoulderAndHip) continue;
 
     const visibleLimbJoints = [13, 14, 25, 26].filter((idx) => isDirectVisiblePoint(pose[idx]));
-    if (visibleLimbJoints.length < 1) continue;
+    if (visibleLimbJoints.length < 2) continue;
 
     const bodyPoints = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28]
       .map((idx) => pose[idx])
       .filter(isDirectVisiblePoint);
 
-    if (bodyPoints.length < 4) continue;
+    if (bodyPoints.length < 6) continue;
 
     let minX = 1;
     let maxX = 0;
@@ -663,9 +659,47 @@ function evaluateStrictLevel1Relevance(
 
     const spanX = maxX - minX;
     const spanY = maxY - minY;
-    if (spanX < 0.045 && spanY < 0.09) continue;
-    if (Math.hypot(spanX, spanY) < 0.12) continue;
-    if (spanX > 0.96 && spanY > 0.96) continue;
+    if (spanX < 0.05 || spanY < 0.14) continue;
+    if (spanX > 0.94 && spanY > 0.94) continue;
+
+    const shX =
+      hasLeftShoulder && hasRightShoulder
+        ? (pose[11].x + pose[12].x) * 0.5
+        : hasLeftShoulder
+        ? pose[11].x
+        : pose[12].x;
+    const shY =
+      hasLeftShoulder && hasRightShoulder
+        ? (pose[11].y + pose[12].y) * 0.5
+        : hasLeftShoulder
+        ? pose[11].y
+        : pose[12].y;
+
+    const hipX =
+      hasLeftHip && hasRightHip
+        ? (pose[23].x + pose[24].x) * 0.5
+        : hasLeftHip
+        ? pose[23].x
+        : pose[24].x;
+    const hipY =
+      hasLeftHip && hasRightHip
+        ? (pose[23].y + pose[24].y) * 0.5
+        : hasLeftHip
+        ? pose[23].y
+        : pose[24].y;
+
+    const torsoDy = Math.abs(hipY - shY);
+    const torsoDx = Math.abs(hipX - shX);
+    if (torsoDy < 0.06 || Math.hypot(torsoDx, torsoDy) < 0.08) continue;
+
+    if (hasLeftHip && hasRightHip) {
+      const hipWidth = Math.max(0.03, Math.abs(pose[23].x - pose[24].x));
+      if (torsoDy < hipWidth * 0.65) continue;
+    }
+
+    if (isDirectVisiblePoint(pose[0])) {
+      if (pose[0].y > shY + torsoDy * 0.55) continue;
+    }
 
     anatomicallyPlausibleFrames++;
 
@@ -686,7 +720,7 @@ function evaluateStrictLevel1Relevance(
     }
   }
 
-  if (anatomicallyPlausibleFrames < Math.max(2, Math.ceil(validPoses.length * 0.55))) {
+  if (anatomicallyPlausibleFrames < Math.max(3, Math.ceil(validPoses.length * 0.75))) {
     return false;
   }
 
@@ -707,7 +741,7 @@ function evaluateStrictLevel1Relevance(
   }
 
   const hasMeaningfulMotion =
-    maxCenterDisplacement >= 0.015 || maxLimbVariation >= 0.025;
+    maxCenterDisplacement >= 0.025 || maxLimbVariation >= 0.035;
 
   return hasMeaningfulMotion;
 }
@@ -720,7 +754,7 @@ function captureLightweightKeyFrames(
 ): Promise<string[]> {
   return new Promise((resolve) => {
     const safeDuration = isFinite(durationSec) && durationSec > 0.2 ? durationSec : 1;
-    const ratios = [0.15, 0.5, 0.85];
+    const ratios = [0.12, 0.30, 0.50, 0.70, 0.88];
     const targetTimes = ratios.map((r) =>
       Math.max(0.05, Math.min(Math.max(0.05, safeDuration - 0.05), safeDuration * r))
     );

@@ -71,7 +71,7 @@ app.post('/api/coach', async (req, res) => {
     }
 
     const validFrames = Array.isArray(keyFrames)
-      ? keyFrames.slice(0, 3).map(parseKeyFrameDataUrl).filter(Boolean)
+      ? keyFrames.slice(0, 5).map(parseKeyFrameDataUrl).filter(Boolean)
       : [];
 
     const telemetryBlock = telemetry
@@ -88,11 +88,13 @@ app.post('/api/coach', async (req, res) => {
 - Esercizio selezionato dall'utente: "${exercise}"
 - Sintesi angolare: ${trendSummary || `min ${minAngle}°, max ${maxAngle}°`}
 - Telemetria: ${telemetryBlock}
-- ${validFrames.length} frame chiave del video (inizio, metà/picco, fine).
+- ${validFrames.length} frame chiave estratti dal video.
 
 FASE 1 — VERIFICA COERENZA VIDEO / ESERCIZIO:
-Osserva i frame chiave e valuta se il soggetto e il movimento sono davvero coerenti con l'esercizio "${exercise}".
-Se nei frame non c'è un movimento coerente con "${exercise}", oppure se il soggetto/movimento è ambiguo o non sei certo della coerenza, imposta "isExerciseMatch": false e usa come "feedback" esattamente:
+Valuta se i frame mostrano una persona che esegue l'esercizio "${exercise}" o un movimento chiaramente compatibile con "${exercise}".
+- Imposta "isExerciseMatch": false SOLO se il video mostra chiaramente un altro esercizio/attività diversa da "${exercise}" o un contesto non pertinente.
+- Se il movimento è compatibile con "${exercise}" (anche se l'inquadratura o il punto di ripresa non è perfetto), imposta "isExerciseMatch": true e passa alla Fase 2.
+- Se imposti "isExerciseMatch": false, usa come "feedback" esattamente:
 "${MISMATCH_MESSAGE}"
 
 FASE 2 — FEEDBACK TECNICO (SOLO SE "isExerciseMatch": true):
