@@ -43,12 +43,20 @@ export interface TesterSessionContext {
   repCount?: number;
   liveAngleDeg?: number | null;
   angularSpeedDegSec?: number;
+  avgAngularSpeedDegSec?: number | null;
   symmetryDiffDeg?: number | null;
+  avgAsymmetryDeg?: number | null;
   torsoTiltDeg?: number | null;
+  minTorsoDeg?: number | null;
+  maxTorsoDeg?: number | null;
+  torsoOscillationDeg?: number | null;
   romQuality: number;
+  avgRomPercent?: number;
   powerScore: number;
+  avgPowerW?: number;
   minAngle?: number;
   maxAngle?: number;
+  romSpanDeg?: number | null;
   trendSummary?: string;
 }
 
@@ -59,6 +67,7 @@ interface TesterFeedbackPanelProps {
   attachVideoByDefault?: boolean;
   initialExpanded?: boolean;
   disabled?: boolean;
+  isProcessing?: boolean;
 }
 
 const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -86,6 +95,7 @@ export function TesterFeedbackPanel({
   attachVideoByDefault,
   initialExpanded = false,
   disabled = false,
+  isProcessing = false,
 }: TesterFeedbackPanelProps) {
   const [isOpen, setIsOpen] = useState<boolean>(false);
   const [issueCategory, setIssueCategory] = useState<string>(TESTER_ISSUE_CATEGORIES[0].value);
@@ -107,10 +117,10 @@ export function TesterFeedbackPanel({
   }, [initialExpanded]);
 
   useEffect(() => {
-    if (disabled) {
+    if (disabled || isProcessing) {
       setIsOpen(false);
     }
-  }, [disabled]);
+  }, [disabled, isProcessing]);
 
   useEffect(() => {
     setCustomVideoFile(null);
@@ -141,7 +151,6 @@ export function TesterFeedbackPanel({
     }
 
     try {
-      // Materializza subito in memoria per evitare che su mobile il riferimento scada prima del submit
       const memoryFile = await materializeFileInMemory(chosenFile);
       setCustomVideoFile(memoryFile);
       setAttachVideo(true);
@@ -204,12 +213,20 @@ export function TesterFeedbackPanel({
         rep_count: sessionContext.repCount ?? null,
         live_angle_deg: sessionContext.liveAngleDeg ?? null,
         angular_speed_deg_sec: sessionContext.angularSpeedDegSec ?? null,
+        avg_angular_speed_deg_sec: sessionContext.avgAngularSpeedDegSec ?? null,
         symmetry_diff_deg: sessionContext.symmetryDiffDeg ?? null,
+        avg_symmetry_diff_deg: sessionContext.avgAsymmetryDeg ?? null,
         torso_tilt_deg: sessionContext.torsoTiltDeg ?? null,
+        min_torso_deg: sessionContext.minTorsoDeg ?? null,
+        max_torso_deg: sessionContext.maxTorsoDeg ?? null,
+        torso_oscillation_deg: sessionContext.torsoOscillationDeg ?? null,
         rom_quality: sessionContext.romQuality,
+        avg_rom_percent: sessionContext.avgRomPercent ?? null,
         power_score: sessionContext.powerScore,
+        avg_power_w: sessionContext.avgPowerW ?? null,
         min_angle: sessionContext.minAngle ?? null,
         max_angle: sessionContext.maxAngle ?? null,
+        rom_span_deg: sessionContext.romSpanDeg ?? null,
         trend_summary: sessionContext.trendSummary ?? null,
         viewport_width: typeof window !== 'undefined' ? window.innerWidth : null,
         user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : null,
@@ -268,21 +285,21 @@ export function TesterFeedbackPanel({
         style={{
           width: '100%',
           padding: '14px 16px',
+          background: 'rgba(168, 85, 247, 0.14)',
+          border: 'none',
+          color: '#f3e8ff',
           display: 'flex',
           justifyContent: 'space-between',
           alignItems: 'center',
-          border: 'none',
           cursor: disabled ? 'not-allowed' : 'pointer',
-          background: disabled ? 'rgba(71, 85, 105, 0.16)' : 'rgba(168, 85, 247, 0.12)',
-          userSelect: 'none',
+          fontWeight: 800,
+          fontSize: 14,
           textAlign: 'left',
         }}
       >
-        <strong style={{ fontSize: 14, color: disabled ? '#94a3b8' : '#f8fafc' }}>
-          Segnala problematica analisi
-        </strong>
-        <span style={{ fontSize: 12, fontWeight: 700, color: disabled ? '#64748b' : '#d8b4fe' }}>
-          {disabled ? 'In attesa IA' : isOpen ? '▲ Chiudi' : '▼ Apri form'}
+        <span>🧪 Segnala problematica analisi</span>
+        <span style={{ fontSize: 12, color: '#d8b4fe' }}>
+          {disabled ? 'Attivo dopo analisi' : isOpen ? '▲ Chiudi' : '▼ Apri'}
         </span>
       </button>
 
@@ -291,54 +308,30 @@ export function TesterFeedbackPanel({
           onSubmit={handleSubmit}
           style={{
             padding: 16,
-            borderTop: '1px solid rgba(168, 85, 247, 0.3)',
             display: 'flex',
             flexDirection: 'column',
             gap: 12,
+            borderTop: '1px solid rgba(168, 85, 247, 0.35)',
           }}
         >
-          <div
-            style={{
-              padding: '8px 12px',
-              borderRadius: 8,
-              background: '#0f172a',
-              border: '1px solid #334155',
-              fontSize: 12,
-              color: '#cbd5e1',
-              display: 'flex',
-              justifyContent: 'space-between',
-              flexWrap: 'wrap',
-              gap: 6,
-            }}
-          >
-            <span>
-              Esercizio sessione:{' '}
-              <strong style={{ color: '#38bdf8' }}>{sessionContext.exerciseLabel}</strong>
-            </span>
-            <span>
-              Reps rilevate:{' '}
-              <strong style={{ color: '#f8fafc' }}>{sessionContext.repCount ?? 'N/D'}</strong>
-            </span>
+          <div style={{ fontSize: 12, color: '#cbd5e1', background: '#0f172a', padding: '8px 10px', borderRadius: 8, border: '1px solid #334155' }}>
+            Esercizio: <strong style={{ color: '#38bdf8' }}>{sessionContext.exerciseLabel}</strong> · Carico:{' '}
+            <strong>{sessionContext.weightKg} kg</strong> · ROM: <strong>{sessionContext.romQuality}%</strong> · Potenza:{' '}
+            <strong>{sessionContext.powerScore} W</strong>
           </div>
 
           <div>
             <label
-              htmlFor="tester-issue-select"
-              style={{
-                display: 'block',
-                fontSize: 12,
-                fontWeight: 700,
-                color: '#e2e8f0',
-                marginBottom: 6,
-              }}
+              htmlFor="tester-issue-category"
+              style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#e2e8f0', marginBottom: 6 }}
             >
-              Che problematica hai riscontrato?
+              Categoria problematica
             </label>
             <select
-              id="tester-issue-select"
+              id="tester-issue-category"
               value={issueCategory}
-              onChange={(e) => setIssueCategory(e.target.value)}
               disabled={isFormLocked}
+              onChange={(e) => setIssueCategory(e.target.value)}
               style={{
                 width: '100%',
                 padding: '10px 12px',
@@ -347,12 +340,12 @@ export function TesterFeedbackPanel({
                 background: '#0f172a',
                 color: '#f8fafc',
                 fontSize: 13,
-                outline: 'none',
+                cursor: isFormLocked ? 'not-allowed' : 'pointer',
               }}
             >
-              {TESTER_ISSUE_CATEGORIES.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {item.label}
+              {TESTER_ISSUE_CATEGORIES.map((cat) => (
+                <option key={cat.value} value={cat.value}>
+                  {cat.label}
                 </option>
               ))}
             </select>
@@ -360,24 +353,18 @@ export function TesterFeedbackPanel({
 
           <div>
             <label
-              htmlFor="tester-issue-notes"
-              style={{
-                display: 'block',
-                fontSize: 12,
-                fontWeight: 700,
-                color: '#e2e8f0',
-                marginBottom: 6,
-              }}
+              htmlFor="tester-issue-description"
+              style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#e2e8f0', marginBottom: 6 }}
             >
-              Dettagli aggiuntivi (opzionale)
+              Dettagli / cosa hai notato (opzionale)
             </label>
             <textarea
-              id="tester-issue-notes"
+              id="tester-issue-description"
               rows={3}
               value={description}
-              onChange={(e) => setDescription(e.target.value)}
               disabled={isFormLocked}
-              placeholder="Es. Ho fatto 8 ripetizioni ma ne ha contate 5, camera laterale a 2,5 m..."
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Es. Sul punto più basso dello squat il ginocchio non veniva tracciato..."
               style={{
                 width: '100%',
                 boxSizing: 'border-box',
@@ -388,22 +375,21 @@ export function TesterFeedbackPanel({
                 color: '#f8fafc',
                 fontSize: 13,
                 resize: 'vertical',
-                outline: 'none',
+                fontFamily: 'inherit',
+                cursor: isFormLocked ? 'not-allowed' : 'text',
               }}
             />
           </div>
 
           <div
             style={{
-              padding: 12,
-              borderRadius: 8,
               background: '#0f172a',
               border: '1px solid #334155',
+              borderRadius: 8,
+              padding: 10,
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
-              fontSize: 12,
-              color: '#94a3b8',
             }}
           >
             <label
@@ -411,8 +397,10 @@ export function TesterFeedbackPanel({
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
+                fontSize: 12,
+                fontWeight: 700,
+                color: '#e2e8f0',
                 cursor: isFormLocked ? 'not-allowed' : 'pointer',
-                userSelect: 'none',
               }}
             >
               <input
@@ -420,78 +408,27 @@ export function TesterFeedbackPanel({
                 checked={attachVideo}
                 disabled={isFormLocked}
                 onChange={(e) => handleAttachToggle(e.target.checked)}
-                style={{
-                  width: 15,
-                  height: 15,
-                  accentColor: '#a855f7',
-                  cursor: isFormLocked ? 'not-allowed' : 'pointer',
-                }}
               />
-              <strong style={{ fontSize: 13, color: '#e2e8f0' }}>
-                Allega anche video analizzato (facoltativo, max 50 MB)
-              </strong>
+              Allega video di riferimento (max 50 MB)
             </label>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="video/*"
-              disabled={isFormLocked}
-              onChange={handleVideoFileChange}
-              style={{ display: 'none' }}
-            />
-
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                flexWrap: 'wrap',
-                padding: '8px 10px',
-                borderRadius: 6,
-                background: '#1e293b',
-                border: '1px solid #334155',
-              }}
-            >
-              <div style={{ fontSize: 12, color: '#cbd5e1' }}>
-                {selectedFile ? (
-                  <span>
-                    File pronto: <strong style={{ color: '#38bdf8' }}>{selectedFile.name}</strong> (
-                    {(selectedFile.size / (1024 * 1024)).toFixed(1)} MB)
-                    {!attachVideo && (
-                      <span style={{ color: '#f59e0b', marginLeft: 6 }}>(non verrà allegato)</span>
-                    )}
-                  </span>
-                ) : (
-                  <span style={{ color: '#94a3b8' }}>Nessun file video selezionato</span>
-                )}
+            {attachVideo && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="video/*"
+                  disabled={isFormLocked}
+                  onChange={handleVideoFileChange}
+                  style={{ fontSize: 12, color: '#cbd5e1' }}
+                />
+                <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                  {selectedFile
+                    ? `File pronto: ${selectedFile.name} (${(selectedFile.size / (1024 * 1024)).toFixed(2)} MB)`
+                    : 'Nessun video selezionato: puoi caricarne uno oppure inviare solo la segnalazione.'}
+                </span>
               </div>
-
-              <button
-                type="button"
-                disabled={isFormLocked}
-                onClick={() => fileInputRef.current?.click()}
-                style={{
-                  padding: '6px 10px',
-                  borderRadius: 6,
-                  border: '1px solid #38bdf8',
-                  background: 'rgba(56, 189, 248, 0.12)',
-                  color: '#38bdf8',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  cursor: isFormLocked ? 'not-allowed' : 'pointer',
-                  opacity: isFormLocked ? 0.55 : 1,
-                  flexShrink: 0,
-                }}
-              >
-                {selectedFile ? 'Cambia file' : 'Seleziona file'}
-              </button>
-            </div>
-
-            <span>
-              Il video verrà usato esclusivamente per calibrare gli algoritmi di analisi durante il periodo di test.
-            </span>
+            )}
           </div>
 
           {submitError && (
@@ -499,9 +436,9 @@ export function TesterFeedbackPanel({
               style={{
                 padding: 10,
                 borderRadius: 8,
-                background: 'rgba(239, 68, 68, 0.12)',
+                background: 'rgba(239, 68, 68, 0.14)',
                 border: '1px solid #ef4444',
-                color: '#fda4af',
+                color: '#fca5a5',
                 fontSize: 12,
               }}
             >
@@ -514,10 +451,11 @@ export function TesterFeedbackPanel({
               style={{
                 padding: 10,
                 borderRadius: 8,
-                background: 'rgba(34, 197, 94, 0.12)',
+                background: 'rgba(34, 197, 94, 0.14)',
                 border: '1px solid #22c55e',
                 color: '#86efac',
                 fontSize: 12,
+                fontWeight: 700,
               }}
             >
               {submitSuccess}
@@ -528,23 +466,19 @@ export function TesterFeedbackPanel({
             type="submit"
             disabled={isFormLocked}
             style={{
-              padding: '10px 14px',
+              padding: '11px 14px',
               borderRadius: 8,
-              border: hasSubmittedSuccess ? '1px solid #22c55e' : 'none',
-              background: hasSubmittedSuccess
-                ? 'rgba(34, 197, 94, 0.18)'
-                : submitting
-                ? '#6b21a8'
-                : '#a855f7',
-              color: hasSubmittedSuccess ? '#86efac' : '#fff',
-              fontSize: 13,
+              border: 'none',
+              background: hasSubmittedSuccess ? '#22c55e' : '#a855f7',
+              color: hasSubmittedSuccess ? '#0f172a' : '#fff',
               fontWeight: 800,
+              fontSize: 13,
               cursor: isFormLocked ? 'not-allowed' : 'pointer',
-              opacity: isFormLocked ? 0.75 : 1,
+              opacity: submitting ? 0.65 : 1,
             }}
           >
             {submitting
-              ? 'Invio feedback in corso...'
+              ? 'Invio segnalazione in corso...'
               : hasSubmittedSuccess
               ? '✓ Segnalazione inviata'
               : 'Invia segnalazione tester'}

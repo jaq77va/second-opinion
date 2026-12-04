@@ -1,69 +1,185 @@
 import express from 'express';
 import cors from 'cors';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+dotenv.config();
 
 const app = express();
+const PORT = process.env.PORT || 3001;
+
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '15mb' }));
 
-// Endpoint protetto per il coaching di Gemini (con istruzioni orientate ai consigli pratici e senza gradi)
-app.post('/api/coach', async (req, res) => {
-  const { exercise, minAngle, maxAngle, trendSummary } = req.body;
-  const apiKey = process.env.GEMINI_API_KEY;
+const MISMATCH_MESSAGE =
+  "Sembra che il video non sia coerente con l'esercizio selezionato.";
 
-  if (!apiKey) {
-    return res.status(500).json({ error: 'GEMINI_API_KEY non configurata sul server.' });
+function normalizeSingleParagraph(rawText) {
+  return String(rawText || '')
+    .replace(/```json|```/gi, '')
+    .replace(/\s*\n+\s*/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function sanitizeCoachCue(rawText) {
+  let cleaned = normalizeSingleParagraph(rawText);
+  if (!cleaned) return '';
+
+  // Rimuove eventuali gradi, watt, velocità angolari, percentuali o numeri tecnici
+  cleaned = cleaned
+    .replace(/[-–]?\s*\d+(?:[.,]\d+)?\s*(?:°|gradi|watt|\bw\b|°\/s|deg\/s|%)/gi, '')
+    .replace(/\b\d+(?:[.,]\d+)?\b/g, '')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (cleaned && !/[.!?]$/.test(cleaned)) {
+    cleaned += '.';
   }
+  return cleaned;
+}
 
-  const prompt = `Sei un preparatore atletico professionista e un personal trainer di grande esperienza in sala pesi.
-L'atleta ha appena eseguito l'esercizio: ${exercise}.
-Dati cinematici di sintesi:
-- ROM/Ampiezza del movimento registrata: ${minAngle}° (min) / ${maxAngle}° (max)
-- Andamento generale: ${trendSummary}
+function parseKeyFrameDataUrl(dataUrl) {
+  if (typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+  const mimeType = match[1] === 'image/jpg' ? 'image/jpeg' : match[1];
+  const data = match[2];
+  if (!data || data.length > 4_000_000) return null;
+  return { mimeType, data };
+}
 
-REGOLE TASSATIVE PER LA RISPOSTA:
-1. NON MENZIONARE MAI GRADI, ANGOLI O NUMERI TECNICI (es. vieta l'uso di parole come "gradi", "45°", "90°", ecc.). L'utente è in mezzo all'allenamento e non deve fare calcoli matematici.
-2. Parla con un tono diretto, motivante, semplice e focalizzato sull'azione pratica (usa il "tu").
-3. Fornisci UN UNICO consiglio correttivo principale (il "Singolo Cue") visivo e immediato, spiegando con parole di tutti i giorni cosa correggere nella postura o nella spinta (es. "pensa a sederti più indietro", "spingi di più sui talloni", "apri meglio le braccia").
-4. Scrivi un paragrafo discorsivo ed efficace, senza elenchi puntati o preamboli formali.`;
-
+app.post('/api/coach', async (req, res) => {
   try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${apiKey}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-        }),
-      }
-    );
+    const { exercise, minAngle, maxAngle, trendSummary, telemetry, keyFrames } = req.body;
 
-    if (!response.ok) {
-      const errData = await response.json();
-      throw new Error(errData.error?.message || `Errore HTTP ${response.status}`);
+    if (!exercise) {
+      return res.status(400).json({ error: 'Parametro exercise obbligatorio.' });
     }
 
-    const data = await response.json();
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || 'Nessuna risposta generata.';
-    res.json({ feedback: text.trim() });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({ error: 'GEMINI_API_KEY non configurata sul server.' });
+    }
+
+    const validFrames = Array.isArray(keyFrames)
+      ? keyFrames.slice(0, 3).map(parseKeyFrameDataUrl).filter(Boolean)
+      : [];
+
+    const telemetryBlock = telemetry
+      ? [
+          `Carico impostato: ${telemetry.weightKg ?? 'N/D'} kg (${telemetry.isDumbbell ? 'manubrio singolo/coppia' : 'totale'})`,
+          `ROM picco/medio: ${telemetry.peakRomPercent ?? 'N/D'}% / ${telemetry.avgRomPercent ?? 'N/D'}%`,
+          `Potenza picco/media: ${telemetry.peakPowerW ?? 'N/D'} W / ${telemetry.avgPowerW ?? 'N/D'} W`,
+          `Asimmetria max: ${telemetry.maxAsymmetryDeg ?? 'N/D'}°`,
+          `Oscillazione busto: ${telemetry.torsoOscillationDeg ?? 'N/D'}°`,
+        ].join(' | ')
+      : 'Telemetria estesa non disponibile';
+
+    const promptText = `Sei un coach di forza e biomeccanica. Ti vengono forniti:
+- Esercizio selezionato dall'utente: "${exercise}"
+- Sintesi angolare: ${trendSummary || `min ${minAngle}°, max ${maxAngle}°`}
+- Telemetria: ${telemetryBlock}
+- ${validFrames.length} frame chiave del video (inizio, metà/picco, fine).
+
+FASE 1 — VERIFICA COERENZA VIDEO / ESERCIZIO:
+Osserva i frame chiave e valuta se il soggetto e il movimento sono davvero coerenti con l'esercizio "${exercise}".
+Se nei frame non c'è un movimento coerente con "${exercise}", oppure se il soggetto/movimento è ambiguo o non sei certo della coerenza, imposta "isExerciseMatch": false e usa come "feedback" esattamente:
+"${MISMATCH_MESSAGE}"
+
+FASE 2 — FEEDBACK TECNICO (SOLO SE "isExerciseMatch": true):
+- Dai UN SINGOLO cue pratico e concreto per migliorare l'esecuzione.
+- Usa il "tu" diretto, tono chiaro e professionale.
+- Scrivi in UN PARAGRAFO UNICO (nessun elenco, nessun a capo).
+- NON scrivere MAI gradi, numeri, percentuali, watt o metriche tecniche (niente °, %, W, °/s o cifre).
+
+Rispondi ESCLUSIVAMENTE con un oggetto JSON valido nel formato:
+{"isExerciseMatch": boolean, "feedback": "stringa"}`;
+
+    const parts = [];
+    for (const frame of validFrames) {
+      parts.push({
+        inlineData: {
+          mimeType: frame.mimeType,
+          data: frame.data,
+        },
+      });
+    }
+    parts.push({ text: promptText });
+
+    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const geminiResponse = await fetch(geminiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts,
+          },
+        ],
+        generationConfig: {
+          temperature: 0.35,
+          responseMimeType: 'application/json',
+        },
+      }),
+    });
+
+    if (!geminiResponse.ok) {
+      const errText = await geminiResponse.text();
+      return res.status(geminiResponse.status).json({
+        error: `Errore Gemini API: ${errText}`,
+      });
+    }
+
+    const geminiData = await geminiResponse.json();
+    const rawCandidateText =
+      geminiData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+
+    let parsed = null;
+    try {
+      const cleanedJson = String(rawCandidateText)
+        .replace(/```json|```/gi, '')
+        .trim();
+      parsed = JSON.parse(cleanedJson);
+    } catch {
+      parsed = null;
+    }
+
+    const isExerciseMatch = parsed && typeof parsed.isExerciseMatch === 'boolean'
+      ? parsed.isExerciseMatch
+      : false;
+
+    if (!isExerciseMatch) {
+      return res.status(200).json({
+        isExerciseMatch: false,
+        mismatchReason: MISMATCH_MESSAGE,
+        feedback: MISMATCH_MESSAGE,
+      });
+    }
+
+    const coachCue = sanitizeCoachCue(parsed?.feedback);
+    if (!coachCue) {
+      return res.status(200).json({
+        isExerciseMatch: false,
+        mismatchReason: MISMATCH_MESSAGE,
+        feedback: MISMATCH_MESSAGE,
+      });
+    }
+
+    return res.status(200).json({
+      isExerciseMatch: true,
+      feedback: coachCue,
+    });
+  } catch (error) {
+    console.error('Errore /api/coach:', error);
+    return res.status(500).json({ error: 'Errore interno del server durante la generazione del feedback.' });
   }
 });
 
-// Serve i file statici del frontend React (dopo il build)
-app.use(express.static(path.join(__dirname, 'dist')));
-
-app.get('*', (req, res) => {
-  res.sendFile(path.join(__dirname, 'dist', 'index.html'));
-});
-
-const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => {
-  console.log(`Server avviato sulla porta ${PORT}`);
+  console.log(`Server AI Coach in ascolto sulla porta ${PORT}`);
 });
