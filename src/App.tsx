@@ -51,6 +51,18 @@ const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 
 const REPLAY_SPEEDS: PlaybackSpeed[] = [1, 0.5, 0.25];
 
+const KEY_HUMAN_LANDMARK_INDICES = [0, 11, 12, 23, 24, 25, 26, 27, 28];
+const MIN_HUMAN_KEYPOINT_VISIBILITY = 0.62;
+const MIN_HUMAN_KEYPOINTS_COUNT = 5;
+const EARLY_NO_HUMAN_SAMPLE_LIMIT = 12;
+const MIN_HUMAN_FRAME_RATIO = 0.55;
+const MIN_VALID_HUMAN_FRAMES = 6;
+const MIN_EXERCISE_JOINT_FRAMES = 3;
+const MIN_EXERCISE_JOINT_RATIO = 0.4;
+
+const NO_HUMAN_ERROR_MESSAGE =
+  'Nessuna persona rilevata in modo coerente per l’esercizio: carica un video in cui sia chiaramente visibile una persona che esegue il movimento.';
+
 const FALLBACK_EXERCISE_CONFIG: ExerciseConfig = {
   id: 'affondi' as Exercise,
   label: 'Affondi',
@@ -66,6 +78,94 @@ const FALLBACK_EXERCISE_CONFIG: ExerciseConfig = {
     right: [24, 26, 28],
   },
 };
+
+function isValidHumanPoseFrame(rawPose: any, width = 480, height = 360): boolean {
+  if (!Array.isArray(rawPose) || rawPose.length < 29) return false;
+
+  const isKeyValid = (idx: number) => {
+    const lm = rawPose[idx];
+    if (!lm || !isFinite(lm.x) || !isFinite(lm.y)) return false;
+    if (lm.x < -0.05 || lm.x > 1.05 || lm.y < -0.05 || lm.y > 1.05) return false;
+    const vis = typeof lm.visibility === 'number' ? lm.visibility : 0;
+    return vis >= MIN_HUMAN_KEYPOINT_VISIBILITY;
+  };
+
+  let visibleKeyCount = 0;
+  for (const idx of KEY_HUMAN_LANDMARK_INDICES) {
+    if (isKeyValid(idx)) {
+      visibleKeyCount++;
+    }
+  }
+
+  if (visibleKeyCount < MIN_HUMAN_KEYPOINTS_COUNT) {
+    return false;
+  }
+
+  const safeH = Math.max(1, height);
+  const safeW = Math.max(1, width);
+  const minSpanPx = Math.max(24, safeH * 0.15);
+
+  const hasSh = isKeyValid(11) || isKeyValid(12);
+  const hasHip = isKeyValid(23) || isKeyValid(24);
+  const hasKnee = isKeyValid(25) || isKeyValid(26);
+  const hasAnkle = isKeyValid(27) || isKeyValid(28);
+  const hasHead = isKeyValid(0);
+
+  const upperBodyPresent = hasSh || hasHead;
+  const lowerBodyPresent = hasHip || hasKnee || hasAnkle;
+  if (!upperBodyPresent || !lowerBodyPresent) {
+    return false;
+  }
+
+  const avgPt = (i1: number, i2: number) => {
+    const v1 = isKeyValid(i1);
+    const v2 = isKeyValid(i2);
+    if (v1 && v2) {
+      return {
+        x: ((rawPose[i1].x + rawPose[i2].x) * 0.5) * safeW,
+        y: ((rawPose[i1].y + rawPose[i2].y) * 0.5) * safeH,
+      };
+    }
+    if (v1) return { x: rawPose[i1].x * safeW, y: rawPose[i1].y * safeH };
+    if (v2) return { x: rawPose[i2].x * safeW, y: rawPose[i2].y * safeH };
+    return null;
+  };
+
+  const shPt = hasSh ? avgPt(11, 12) : null;
+  const hipPt = hasHip ? avgPt(23, 24) : null;
+  const kneePt = hasKnee ? avgPt(25, 26) : null;
+  const anklePt = hasAnkle ? avgPt(27, 28) : null;
+
+  let hasPlausibleBodySpan = false;
+  if (shPt && hipPt && Math.hypot(hipPt.x - shPt.x, hipPt.y - shPt.y) >= minSpanPx) {
+    hasPlausibleBodySpan = true;
+  }
+  if (hipPt && anklePt && Math.hypot(anklePt.x - hipPt.x, anklePt.y - hipPt.y) >= minSpanPx * 1.25) {
+    hasPlausibleBodySpan = true;
+  }
+  if (shPt && kneePt && Math.hypot(kneePt.x - shPt.x, kneePt.y - shPt.y) >= minSpanPx * 1.35) {
+    hasPlausibleBodySpan = true;
+  }
+  if (kneePt && anklePt && Math.hypot(anklePt.x - kneePt.x, anklePt.y - kneePt.y) >= minSpanPx * 0.95) {
+    hasPlausibleBodySpan = true;
+  }
+
+  if (!hasPlausibleBodySpan) {
+    return false;
+  }
+
+  const topAnchor = shPt ?? (hasHead ? { x: rawPose[0].x * safeW, y: rawPose[0].y * safeH } : null);
+  const bottomAnchor = anklePt ?? kneePt ?? hipPt;
+  if (topAnchor && bottomAnchor) {
+    const verticalDelta = bottomAnchor.y - topAnchor.y;
+    const horizontalDelta = Math.abs(bottomAnchor.x - topAnchor.x);
+    if (verticalDelta < safeH * 0.14 || horizontalDelta > Math.max(20, verticalDelta) * 2.2) {
+      return false;
+    }
+  }
+
+  return true;
+}
 
 function getWorkingAngleTriplets(
   exercise: Exercise
@@ -792,6 +892,9 @@ async function createLandmarkerWithFallback(vision: any): Promise<PoseLandmarker
       },
       runningMode: 'VIDEO',
       numPoses: 1,
+      minPoseDetectionConfidence: 0.65,
+      minPosePresenceConfidence: 0.65,
+      minTrackingConfidence: 0.6,
     });
   } catch (gpuErr) {
     console.warn('GPU delegate non disponibile su questo dispositivo, passo a CPU:', gpuErr);
@@ -802,6 +905,9 @@ async function createLandmarkerWithFallback(vision: any): Promise<PoseLandmarker
       },
       runningMode: 'VIDEO',
       numPoses: 1,
+      minPoseDetectionConfidence: 0.65,
+      minPosePresenceConfidence: 0.65,
+      minTrackingConfidence: 0.6,
     });
   }
 }
@@ -2059,6 +2165,10 @@ export function App() {
       let hasFinished = false;
       let metadataTimeoutId: number | null = null;
 
+      let sampledPoseFrames = 0;
+      let validHumanFrames = 0;
+      let framesWithExerciseJoints = 0;
+
       const angleHistory: number[] = [];
       const powerHistory: number[] = [];
       const speedHistory: number[] = [];
@@ -2072,6 +2182,22 @@ export function App() {
 
       const effectiveMass = sessionExerciseConfig.isDumbbell ? sessionWeightKg * 2 : sessionWeightKg;
 
+      const abortWithoutHuman = () => {
+        if (hasFinished || analysisSessionIdRef.current !== currentSessionId) return;
+        hasFinished = true;
+        if (metadataTimeoutId !== null) {
+          window.clearTimeout(metadataTimeoutId);
+          metadataTimeoutId = null;
+        }
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        resetAnalysisSession({ preserveExerciseAndWeight: true });
+        setStatusCode('error');
+        setPlanError(NO_HUMAN_ERROR_MESSAGE);
+      };
+
       const finalizeAnalysis = () => {
         if (hasFinished || analysisSessionIdRef.current !== currentSessionId) return;
         hasFinished = true;
@@ -2082,6 +2208,23 @@ export function App() {
         if (rafId !== null) {
           cancelAnimationFrame(rafId);
           rafId = null;
+        }
+
+        const humanRatio = sampledPoseFrames > 0 ? validHumanFrames / sampledPoseFrames : 0;
+        const exerciseJointRatio =
+          validHumanFrames > 0 ? framesWithExerciseJoints / validHumanFrames : 0;
+
+        if (
+          sampledPoseFrames === 0 ||
+          validHumanFrames < MIN_VALID_HUMAN_FRAMES ||
+          humanRatio < MIN_HUMAN_FRAME_RATIO ||
+          framesWithExerciseJoints < MIN_EXERCISE_JOINT_FRAMES ||
+          exerciseJointRatio < MIN_EXERCISE_JOINT_RATIO
+        ) {
+          resetAnalysisSession({ preserveExerciseAndWeight: true });
+          setStatusCode('error');
+          setPlanError(NO_HUMAN_ERROR_MESSAGE);
+          return;
         }
 
         video.pause();
@@ -2259,7 +2402,7 @@ export function App() {
             }
 
             frameCounter++;
-            let currentLandmarks: any = null;
+            let currentLandmarks: any[] | null = null;
 
             if (frameCounter % FRAME_SKIP === 0) {
               try {
@@ -2267,18 +2410,28 @@ export function App() {
                 const result = landmarker.detectForVideo(video, nowMs);
                 const rawPose =
                   result.landmarks && result.landmarks.length > 0 ? result.landmarks[0] : null;
-                const deducedLandmarks = deduceMissingBodyLandmarks(
-                  rawPose || latestKnownLandmarks || [],
-                  latestKnownLandmarks,
-                  prev2KnownLandmarks,
-                  targetWidth,
-                  targetHeight
-                );
-                prev2KnownLandmarks = latestKnownLandmarks;
-                latestKnownLandmarks = deducedLandmarks;
-                currentLandmarks = deducedLandmarks;
 
-                if (rawPose || latestKnownLandmarks) {
+                sampledPoseFrames++;
+                const frameHasHuman = isValidHumanPoseFrame(rawPose, targetWidth, targetHeight);
+
+                if (frameHasHuman && rawPose) {
+                  validHumanFrames++;
+                  const rawExerciseAngle = extractExerciseAngleValue(sessionExerciseId, rawPose, 0.55);
+                  if (rawExerciseAngle !== null) {
+                    framesWithExerciseJoints++;
+                  }
+
+                  const deducedLandmarks = deduceMissingBodyLandmarks(
+                    rawPose,
+                    latestKnownLandmarks,
+                    prev2KnownLandmarks,
+                    targetWidth,
+                    targetHeight
+                  );
+                  prev2KnownLandmarks = latestKnownLandmarks;
+                  latestKnownLandmarks = deducedLandmarks;
+                  currentLandmarks = deducedLandmarks;
+
                   landmarksBufferRef.current.push(deducedLandmarks);
                   timedLandmarksRef.current.push({
                     timeSec: video.currentTime,
@@ -2396,6 +2549,15 @@ export function App() {
                     symmetryDiffDeg: filteredAsymDiff,
                     torsoTiltDeg: torsoTilt,
                   });
+                } else {
+                  currentLandmarks = null;
+                  if (
+                    sampledPoseFrames >= EARLY_NO_HUMAN_SAMPLE_LIMIT &&
+                    validHumanFrames === 0
+                  ) {
+                    abortWithoutHuman();
+                    return;
+                  }
                 }
               } catch {
                 // Ignora frame non decodificabili e prosegue
@@ -2405,7 +2567,7 @@ export function App() {
             if (ctx) {
               const isStickOnly = stickOnlyModeRef.current;
               const withAngles = showAnglesOverlayRef.current;
-              const landmarksToDraw = currentLandmarks || latestKnownLandmarks;
+              const landmarksToDraw = currentLandmarks;
 
               if (isStickOnly) {
                 if (landmarksToDraw) {
