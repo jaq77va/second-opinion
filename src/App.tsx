@@ -60,8 +60,7 @@ const MIN_VALID_HUMAN_FRAMES = 6;
 const MIN_EXERCISE_JOINT_FRAMES = 3;
 const MIN_EXERCISE_JOINT_RATIO = 0.4;
 
-const NO_HUMAN_ERROR_MESSAGE =
-  'Nessuna persona rilevata in modo coerente per l’esercizio: carica un video in cui sia chiaramente visibile una persona che esegue il movimento.';
+const NO_HUMAN_ERROR_MESSAGE = 'Nessuna persona rilevata , caricare un video idoneo.';
 
 const FALLBACK_EXERCISE_CONFIG: ExerciseConfig = {
   id: 'affondi' as Exercise,
@@ -1882,6 +1881,7 @@ export function App() {
 
   const handleLogout = async () => {
     analysisSessionIdRef.current += 1;
+    setPlanError(null);
     setIsGuidesOpen(false);
     setIsAnglesGuideOpen(false);
     setIsFormatsModalOpen(false);
@@ -1898,6 +1898,7 @@ export function App() {
 
   const handleInterruptAnalysis = () => {
     analysisSessionIdRef.current += 1;
+    setPlanError(null);
     resetAnalysisSession({ preserveExerciseAndWeight: true });
     if (carouselRef.current) {
       isProgrammaticScrollRef.current = true;
@@ -1923,6 +1924,7 @@ export function App() {
 
   const handleStartNewAnalysis = () => {
     analysisSessionIdRef.current += 1;
+    setPlanError(null);
     resetAnalysisSession();
     scrollCarouselToStart();
   };
@@ -2125,6 +2127,7 @@ export function App() {
     });
 
     resetAnalysisSession({ preserveExerciseAndWeight: true });
+    setPlanError(null);
     setLastUploadedFile(persistentMemoryFile);
     setIsProcessing(true);
     setStatusCode('processing');
@@ -2750,7 +2753,11 @@ export function App() {
   ) => {
     if (processingFlag || code === 'processing') return 'Analisi in corso...';
     if (code === 'success') return 'Analisi completata';
-    if (code === 'error') return 'Errore analisi';
+    if (code === 'error') {
+      return planError === NO_HUMAN_ERROR_MESSAGE
+        ? 'nessun soggetto presente nel video'
+        : 'Errore analisi';
+    }
     return 'In attesa video';
   };
 
@@ -3080,7 +3087,7 @@ export function App() {
               <span>{planError}</span>
               <button
                 type="button"
-                onClick={() => setPlanError(null)}
+                onClick={handleStartNewAnalysis}
                 aria-label="Chiudi avviso"
                 style={{
                   background: 'none',
