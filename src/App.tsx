@@ -951,7 +951,7 @@ function revokeBlobUrlSafely(url: string | null | undefined) {
 
 function getPlanLabel(plan: PlanType): string {
   switch (plan) {
-    case 'trial': return 'Trial 7 Giorni';
+    case 'trial': return 'Trial 3 Giorni';
     case 'monthly': return 'Mensile';
     case 'quarterly': return 'Trimestrale';
     case 'semiannual': return 'Semestrale';
@@ -1829,7 +1829,7 @@ export function App() {
     setPlanError(null);
     try {
       const endDate = new Date();
-      endDate.setDate(endDate.getDate() + 7);
+      endDate.setDate(endDate.getDate() + 3);
 
       const { error } = await supabase.from('subscriptions').insert({
         user_id: user.id,
@@ -2857,11 +2857,11 @@ export function App() {
             {currentPlan === 'none' && (
               <div style={{ background: '#1e293b', padding: 18, borderRadius: 12, border: '1px solid #38bdf8', marginBottom: 14 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 6 }}>
-                  <h3 style={{ margin: 0, color: '#38bdf8' }}>Trial 7 Giorni</h3>
+                  <h3 style={{ margin: 0, color: '#38bdf8' }}>Trial 3 Giorni</h3>
                   <span style={{ fontSize: 16, fontWeight: 800, color: '#38bdf8' }}>Gratis</span>
                 </div>
                 <p style={{ fontSize: 13, color: '#94a3b8', margin: '0 0 12px 0' }}>
-                  Accesso agli esercizi inclusi nel piano Trial. Analisi video illimitate per 7 giorni.
+                  Accesso agli esercizi inclusi nel piano Trial. Analisi video illimitate per 3 giorni.
                 </p>
                 <button
                   type="button"
